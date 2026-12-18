@@ -1,4 +1,4 @@
-// Rebuilds src/assets/csn-directory.json from OpenStreetMap (ODbL) plus, optionally, Overture
+// Rebuilds mobile/app/src/main/assets/places.json from OpenStreetMap (ODbL) plus, optionally, Overture
 // Maps places (CDLA-Permissive-2.0; see tools/overture-places.py). Run from the project root:
 //   node tools/city-directory.mjs                    fetch OSM live via Overpass, write asset, print stats
 //   node tools/city-directory.mjs --save osm.json    also keep the raw Overpass response
@@ -8,7 +8,7 @@
 // (the row then carries e: 'overture'). Names, phones, sites and hours are never invented.
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const OUT = 'src/assets/csn-directory.json';
+const OUT = 'mobile/app/src/main/assets/places.json';
 const CENTER = { lat: 19.8762, lng: 75.3433 }; // directory.ts CITY_CENTER
 const BBOX = [19.65, 75.10, 20.10, 75.59]; // south, west, north, east; same box as overture-places.py
 const ENDPOINTS = [

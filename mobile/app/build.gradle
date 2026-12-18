@@ -13,11 +13,12 @@ android {
         versionName = '1.1.0'
         ndk { abiFilters.addAll((findProperty('sosAbis') ?: 'arm64-v8a').split(',').toList()) }
     }
-    // Keep the existing development signing identity on an in-place Expo upgrade.
+    // Same signing key as the original app, so it installs over it and keeps saved contacts.
+    // The key is local only (gitignored). Without it the build falls back to the SDK debug key.
     signingConfigs {
         debug {
-            def previous = rootProject.file('../android/app/debug.keystore')
-            if (previous.isFile()) storeFile = previous
+            def key = rootProject.file('signing/debug.keystore')
+            if (key.isFile()) storeFile = key
         }
     }
     buildTypes {
@@ -34,19 +35,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets {
-        main {
-            kotlin.srcDir('../../modules/sos-nearby/android/src/main/java')
-            kotlin.exclude('**/SosNearbyModule.kt', '**/SosNearbyService.kt')
-        }
-    }
 }
-def preparePlaces = tasks.register('preparePlaces', Sync) {
-    from('../../src/assets/csn-directory.json')
-    into(layout.buildDirectory.dir('generated/places'))
-}
-android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/places'))
-tasks.named('preBuild').configure { dependsOn(preparePlaces) }
 
 dependencies {
     implementation 'androidx.core:core:1.17.0'

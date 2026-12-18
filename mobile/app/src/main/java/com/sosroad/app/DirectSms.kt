@@ -1,4 +1,4 @@
-package expo.modules.sosnearby
+package com.sosroad.app
 
 import android.Manifest
 import android.app.Activity

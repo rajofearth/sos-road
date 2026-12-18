@@ -4,7 +4,6 @@ import android.content.Context
 import android.location.Location
 import android.os.Handler
 import android.os.Looper
-import expo.modules.sosnearby.NearbyEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
