@@ -11,6 +11,16 @@ export type ServiceKind =
   | 'tow'
   | 'railway'
   | 'bus'
+  | 'clinic'
+  | 'pharmacy'
+  | 'food'
+  | 'lodging'
+  | 'atm'
+  | 'shop'
+  | 'parking'
+  | 'toilet'
+  | 'water'
+  | 'transit'
   | 'other';
 
 export interface Service {

@@ -7,7 +7,36 @@ export const CITY_RADIUS_M = 22000;
 
 type Center = { lat: number; lng: number };
 
-const seed: Service[] = csn.p.map((row) => ({
+// Rows built by tools/city-directory.mjs. Empty fields are omitted to keep the bundle small.
+interface DirectoryRow {
+  i: string;
+  n: string;
+  t: string;
+  la: number;
+  lo: number;
+  a?: string;
+  p?: string;
+  h?: string;
+  o?: string;
+  w?: string;
+  e?: string;
+}
+
+export interface DirectorySource {
+  name: string;
+  license: string;
+  attribution: string;
+  snapshot: string | null;
+  rows: number;
+}
+
+const directory = csn as unknown as { sources: DirectorySource[]; verifiedAt: string; p: DirectoryRow[] };
+
+// Credit lines the app must show wherever directory data appears (ODbL and CDLA attribution).
+export const DIRECTORY_SOURCES: DirectorySource[] = directory.sources;
+export const DIRECTORY_VERIFIED_AT = directory.verifiedAt;
+
+const seed: Service[] = directory.p.map((row) => ({
   id: row.i,
   kind: row.t as ServiceKind,
   name: row.n,
@@ -19,6 +48,7 @@ const seed: Service[] = csn.p.map((row) => ({
   website: row.w || null,
   description: row.o || null,
   source: 'cache',
+  enrichedBy: row.e || null,
 }));
 
 export function mergeServices(center: Center, ...groups: Service[][]): Service[] {

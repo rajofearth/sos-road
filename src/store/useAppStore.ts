@@ -13,6 +13,8 @@ import type {
 
 export interface Settings {
   lang: Lang;
+  directSms: boolean;
+  captureEvidence: boolean;
   relayEnabled: boolean;
   sharePosition: boolean;
   holdMs: number;
@@ -84,6 +86,8 @@ export interface AppState {
 
 const defaultSettings: Settings = {
   lang: 'en',
+  directSms: false,
+  captureEvidence: false,
   relayEnabled: true,
   sharePosition: false,
   holdMs: 3000,

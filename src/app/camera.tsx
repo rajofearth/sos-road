@@ -1,5 +1,5 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -9,7 +9,10 @@ import {
   View,
 } from 'react-native';
 import { t } from '../i18n';
+import { et } from '../i18n/emergency';
 import { setPhoto } from '../services/evidence';
+import { saveManualPhoto } from '../services/evidenceSession';
+import { useSosSession } from '../services/sosSession';
 import { colors, font, radius, spacing } from '../theme';
 
 export default function CameraScreen() {
@@ -18,6 +21,8 @@ export default function CameraScreen() {
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // opened from the live SOS panel: the photo goes into that incident
+  const { incident } = useLocalSearchParams<{ incident?: string }>();
 
   const close = useCallback(() => {
     router.back();
@@ -28,9 +33,17 @@ export default function CameraScreen() {
     setBusy(true);
     setError(null);
     try {
-      const photo = await cameraRef.current?.takePictureAsync({ quality: 0.6 });
+      const photo = await cameraRef.current?.takePictureAsync({ quality: 0.7, exif: false });
       if (photo?.uri) {
-        setPhoto(photo.uri);
+        const session = useSosSession.getState().session;
+        if (incident && session && session.id === incident) {
+          if (!(await saveManualPhoto(session, photo.uri))) {
+            setError('save-failed');
+            return;
+          }
+        } else {
+          setPhoto(photo.uri);
+        }
         router.back();
         return;
       }
@@ -40,7 +53,7 @@ export default function CameraScreen() {
     } finally {
       setBusy(false);
     }
-  }, [busy, ready]);
+  }, [busy, incident, ready]);
 
   if (!permission) {
     return (
@@ -53,11 +66,11 @@ export default function CameraScreen() {
   if (!permission.granted) {
     return (
       <View style={styles.center}>
-        <Text style={styles.message}>{t('perm_nearby')}</Text>
-        <Pressable onPress={requestPermission} style={styles.permit}>
-          <Text style={styles.permitText}>{t('perm_button')}</Text>
+        <Text style={styles.message}>{et('cam_denied')}</Text>
+        <Pressable accessibilityRole="button" onPress={requestPermission} style={styles.permit}>
+          <Text style={styles.permitText}>{et('cam_allow')}</Text>
         </Pressable>
-        <Pressable onPress={close} style={styles.closeWide}>
+        <Pressable accessibilityRole="button" onPress={close} style={styles.closeWide}>
           <Text style={styles.closeText}>{t('cancel')}</Text>
         </Pressable>
       </View>
@@ -74,14 +87,16 @@ export default function CameraScreen() {
       />
 
       <View style={styles.topBar}>
-        <Pressable onPress={close} style={styles.closeButton} accessibilityLabel={t('cancel')}>
-          <Text style={styles.closeText}>X</Text>
+        <Pressable accessibilityRole="button" onPress={close} style={styles.closeButton} accessibilityLabel={t('cancel')}>
+          <Text style={[styles.closeText, { color: colors.white }]}>✕</Text>
         </Pressable>
       </View>
 
       <View style={styles.bottomBar}>
-        {error ? <Text style={styles.error}>{t('sos_failed')}</Text> : null}
+        {error ? <Text style={styles.error}>{error === 'save-failed' ? et('ev_save_error') : et('cam_failed')}</Text> : null}
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={et('ev_photo')}
           onPress={capture}
           disabled={!ready || busy}
           style={[styles.shutterOuter, (!ready || busy) && styles.shutterDisabled]}
@@ -118,7 +133,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   permitText: {
-    color: colors.text,
+    color: colors.white,
     fontSize: font.body,
     fontWeight: '700',
   },
@@ -160,7 +175,7 @@ const styles = StyleSheet.create({
     height: 84,
     borderRadius: 42,
     borderWidth: 5,
-    borderColor: colors.text,
+    borderColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -171,7 +186,7 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: colors.text,
+    backgroundColor: colors.white,
   },
   error: {
     color: colors.danger,

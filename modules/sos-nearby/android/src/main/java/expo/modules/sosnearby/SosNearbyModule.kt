@@ -9,6 +9,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 class SosNearbyModule : Module() {
   private var engine: NearbyEngine? = null
+  private var directSms: DirectSms? = null
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -16,17 +17,20 @@ class SosNearbyModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("SosNearby")
 
-    Events("onNearbyEvent")
+    Events("onNearbyEvent", "onSmsStatus")
 
     OnCreate {
       appContext.reactContext?.let { ctx ->
         engine = NearbyEngine(ctx) { event -> emitEvent(event) }
+        directSms = DirectSms(ctx.applicationContext) { event -> emitSmsStatus(event) }
       }
     }
 
     OnDestroy {
       engine?.dispose()
       engine = null
+      directSms?.dispose()
+      directSms = null
       appContext.reactContext?.let { ctx ->
         runCatching { SosNearbyService.stop(ctx) }
       }
@@ -76,8 +80,27 @@ class SosNearbyModule : Module() {
       }
     }
 
+    // "ready" | "noTelephony" | "denied" | "noSim". Never prompts.
+    Function("directSmsCapability") {
+      directSms?.capability() ?: "noTelephony"
+    }
+
+    // Sends one user-triggered emergency text without opening a messaging app.
+    // Never prompts for permission and never retries. Status arrives on onSmsStatus.
+    AsyncFunction("sendDirectSms") { batchId: String, token: String, number: String, message: String ->
+      directSms?.send(batchId, token, number, message) ?: "noTelephony"
+    }
+
     AsyncFunction("publishFix") { fix: Map<String, Any?> ->
       engine?.publishFix(fix)
+    }
+  }
+
+  private fun emitSmsStatus(event: Map<String, Any?>) {
+    try {
+      sendEvent("onSmsStatus", event)
+    } catch (throwable: Throwable) {
+      // JS reloaded or not ready; the caller's timeout reports the text as unknown.
     }
   }
 

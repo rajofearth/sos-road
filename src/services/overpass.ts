@@ -1,9 +1,13 @@
 import type { Service, ServiceKind } from '../types';
 import { distanceMeters } from '../lib/geo';
 
+// Live lookups stay on roadside and medical help; the other kinds come from the offline
+// directory, so the result cap is not spent on cafes.
 export const SERVICE_KINDS: ServiceKind[] = [
   'police',
   'hospital',
+  'clinic',
+  'pharmacy',
   'ambulance',
   'fire',
   'garage',
@@ -16,7 +20,9 @@ export const SERVICE_KINDS: ServiceKind[] = [
 
 export const KIND_OSM_TAGS: Record<ServiceKind, string[]> = {
   police: ['amenity=police'],
-  hospital: ['amenity=hospital', 'amenity=clinic'],
+  hospital: ['amenity=hospital'],
+  clinic: ['amenity=clinic', 'amenity=doctors'],
+  pharmacy: ['amenity=pharmacy'],
   ambulance: ['emergency=ambulance_station'],
   fire: ['amenity=fire_station'],
   garage: ['shop=car_repair'],
@@ -25,12 +31,30 @@ export const KIND_OSM_TAGS: Record<ServiceKind, string[]> = {
   tow: ['service=vehicle_towing'],
   railway: ['railway=station'],
   bus: ['amenity=bus_station', 'highway=bus_station'],
+  food: ['amenity=restaurant', 'amenity=fast_food', 'amenity=cafe'],
+  lodging: ['tourism=hotel', 'tourism=guest_house'],
+  atm: ['amenity=atm'],
+  shop: ['shop=supermarket', 'shop=convenience'],
+  parking: ['amenity=parking'],
+  toilet: ['amenity=toilets'],
+  water: ['amenity=drinking_water'],
+  transit: ['highway=bus_stop'],
   other: [],
 };
 
 export const KIND_LABELS: Record<ServiceKind, string> = {
   police: 'Police',
   hospital: 'Hospital',
+  clinic: 'Clinic',
+  pharmacy: 'Pharmacy',
+  food: 'Food',
+  lodging: 'Lodging',
+  atm: 'ATM',
+  shop: 'Shop',
+  parking: 'Parking',
+  toilet: 'Toilet',
+  water: 'Water',
+  transit: 'Transit',
   ambulance: 'Ambulance',
   fire: 'Fire',
   garage: 'Garage',
@@ -44,6 +68,7 @@ export const KIND_LABELS: Record<ServiceKind, string> = {
 
 const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
@@ -105,7 +130,20 @@ function buildQuery(
       clauses.push(`nwr(${around})["${key}"="${value}"];`);
     }
   }
-  return `[out:json][timeout:10];(${clauses.join('')});out center 200;`;
+  return `[out:json][timeout:10];(${clauses.join('')});out center 300;`;
+}
+
+// Small "X Hospital" places are often tagged clinic in this city, and the reverse; trust the name.
+function settleKind(kind: ServiceKind, name: string): ServiceKind {
+  if (kind === 'clinic' && /hospital/i.test(name)) return 'hospital';
+  if (
+    kind === 'hospital' &&
+    /\b(clinic|dental|diagnostics?|pathology|lab|dispensary)\b/i.test(name) &&
+    !/hospital|nursing home/i.test(name)
+  ) {
+    return 'clinic';
+  }
+  return kind;
 }
 
 function classify(tags: Record<string, string>): ServiceKind | null {
@@ -190,7 +228,7 @@ function parse(data: OverpassResponse, center: { lat: number; lng: number }): Se
     built.push({
       id: `${el.type}/${el.id}`,
       name,
-      kind,
+      kind: settleKind(kind, name),
       lat: pos.lat,
       lng: pos.lng,
       distanceMeters: distanceMeters(center.lat, center.lng, pos.lat, pos.lng),

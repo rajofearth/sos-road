@@ -77,10 +77,37 @@ payloads that are not valid JSON objects are dropped (no event).
   event and fail rather than sending. Chunking is expected in the envelope layer.
 - On a successful connection the module sends its remembered `publishFix` fix to
   the new peer, which surfaces as a `peerFix` event on the other device.
-- Incoming envelopes are also scanned for a `fix` (or `lat`/`lng`) field and
-  surface as `peerFix`.
+- Only the module's own connect-time fix packet (`__sosNearbyFix`) surfaces as
+  `peerFix`; other envelopes arrive as `message` untouched.
+- A send waits for Nearby's transfer result for 5 s plus 1 s per 2000 bytes
+  (20 s at the cap), then cancels the payload and reports `false`, so a send
+  reported as failed does not arrive later. A disconnect fails pending sends to
+  that endpoint at once.
+- Reconnect retries back off 1, 2, 4 ... 32 s with up to 50% random jitter, and
+  the phone with the higher device id waits an extra 3 s, so two phones that lose
+  each other at the same moment do not redial in lockstep and collide.
 - All Nearby callbacks are wrapped in `try/catch` and emit `error`; shared state is
   guarded by a lock plus concurrent/atomic collections.
+
+## Direct emergency SMS (Android)
+
+Use `src/services/directSms.ts`, not the raw functions. It sends through
+`SmsManager` on the default SMS SIM without opening a messaging app.
+
+- `directSmsCapability()` returns `ready`, `noTelephony`, `denied` or `noSim`
+  and never prompts. `SEND_SMS` comes from `app.json`; the request is made by the
+  JS wrapper from an explicit Settings action only.
+- `sendDirectSms(batchId, token, number, message)` returns `started` or the
+  reason nothing was sent (`noTelephony`, `denied`, `noSim`, `invalid`,
+  `tooLong` over 10 parts, `error`). It never retries.
+- `onSmsStatus` events `{ batchId, token, state, reason? }`: `sent` once every
+  part left the phone, `failed` on a radio error (`noService`, `radioOff`,
+  `limitExceeded` ...) or a failed carrier status report (`carrierRejected`),
+  `delivered` only when every part has a positive status report. Missing or
+  unreadable reports produce no event.
+- Status receivers are registered at runtime and live only while the JS runtime
+  does. A text sent before the app process dies keeps going, but its status is
+  lost and the JS side reports `unknown`.
 
 ## Files
 
@@ -89,3 +116,4 @@ payloads that are not valid JSON objects are dropped (no event).
 - `android/src/main/java/expo/modules/sosnearby/SosNearbyModule.kt` — Expo bridge
 - `android/src/main/java/expo/modules/sosnearby/NearbyEngine.kt` — Nearby logic
 - `android/src/main/java/expo/modules/sosnearby/SosNearbyService.kt` — foreground service
+- `android/src/main/java/expo/modules/sosnearby/DirectSms.kt` — direct emergency SMS

@@ -39,8 +39,16 @@ export type NearbyEvent =
   | { type: 'bytes'; sent: number; received: number }
   | { type: 'error'; message: string };
 
+export interface SmsStatusEvent {
+  batchId: string;
+  token: string;
+  state: 'sent' | 'delivered' | 'failed';
+  reason?: string;
+}
+
 export type NearbyEventsMap = {
   onNearbyEvent: (event: NearbyEvent) => void;
+  onSmsStatus: (event: SmsStatusEvent) => void;
 };
 
 declare class SosNearbyModule extends NativeModule<NearbyEventsMap> {
@@ -56,6 +64,9 @@ declare class SosNearbyModule extends NativeModule<NearbyEventsMap> {
     text: string
   ): Promise<void>;
   publishFix(fix: DeviceFix): Promise<void>;
+  /** 'ready' | 'noTelephony' | 'denied' | 'noSim'. Never prompts. Use src/services/directSms.ts. */
+  directSmsCapability(): string;
+  sendDirectSms(batchId: string, token: string, number: string, message: string): Promise<string>;
 }
 
 export const nativeModule =

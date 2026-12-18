@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
@@ -32,9 +33,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 class NearbyEngine(
   context: Context,
+  private val serviceId: String = SERVICE_ID,
   private val emit: (Map<String, Any?>) -> Unit
 ) {
   private class PeerRecord(
@@ -68,7 +71,9 @@ class NearbyEngine(
   private val discovered = HashSet<String>()
   private val connectionRetries = HashMap<String, Int>()
   private val retryScheduled = HashSet<String>()
-  private val transfers = ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
+  private class Transfer(val endpointId: String, val result: CompletableDeferred<Boolean>)
+
+  private val transfers = ConcurrentHashMap<Long, Transfer>()
   private var generation = 0L
   private val endpointNames = ConcurrentHashMap<String, String>()
 
@@ -146,6 +151,8 @@ class NearbyEngine(
           pending.remove(endpointId)
           peers.remove(endpointId)
         }
+        // Fail sends to this endpoint now instead of letting each wait for its timeout.
+        transfers.values.filter { it.endpointId == endpointId }.forEach { it.result.complete(false) }
         if (!running) return
         emit(mapOf("type" to "disconnected", "endpointId" to endpointId))
         scheduleConnectionRetry(endpointId)
@@ -170,7 +177,7 @@ class NearbyEngine(
 
     override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
       if (update.status == PayloadTransferUpdate.Status.IN_PROGRESS) return
-      transfers.remove(update.payloadId)?.complete(update.status == PayloadTransferUpdate.Status.SUCCESS)
+      transfers.remove(update.payloadId)?.result?.complete(update.status == PayloadTransferUpdate.Status.SUCCESS)
     }
   }
 
@@ -239,7 +246,7 @@ class NearbyEngine(
       connectionRetries.clear()
       retryScheduled.clear()
       endpointNames.clear()
-      transfers.values.forEach { it.complete(false) }
+      transfers.values.forEach { it.result.complete(false) }
       transfers.clear()
       connected.clear()
       pending.clear()
@@ -280,18 +287,23 @@ class NearbyEngine(
 
     val payload = Payload.fromBytes(bytes)
     val result = CompletableDeferred<Boolean>()
-    transfers[payload.id] = result
+    transfers[payload.id] = Transfer(endpointId, result)
     return try {
       client.sendPayload(endpointId, payload).addOnFailureListener { error ->
         onError("sendPayload failed: ${error.message}")
         result.complete(false)
       }.addOnCanceledListener { result.complete(false) }
-      val sent = withTimeoutOrNull(5000L) { result.await() } ?: false
-      if (sent) {
+      val sent = withTimeoutOrNull(transferTimeoutMs(bytes.size)) { result.await() }
+      if (sent == null) {
+        // Cancel so a send reported as failed cannot still arrive later as a surprise copy.
+        runCatching { client.cancelPayload(payload.id) }
+        onError("sendPayload timed out after ${transferTimeoutMs(bytes.size)} ms (${bytes.size} bytes)")
+      }
+      if (sent == true) {
         bytesSent.addAndGet(bytes.size.toLong())
         emitBytes()
       }
-      sent
+      sent == true
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
       throw cancelled
     } catch (error: Exception) {
@@ -316,7 +328,7 @@ class NearbyEngine(
     val options = AdvertisingOptions.Builder().setStrategy(strategy).build()
     val endpointName = "$localDeviceId|$localName"
     try {
-      client.startAdvertising(endpointName, SERVICE_ID, connectionLifecycleCallback, options)
+      client.startAdvertising(endpointName, serviceId, connectionLifecycleCallback, options)
         .addOnFailureListener { error ->
           if (!running || synchronized(lock) { session != generation }) return@addOnFailureListener
           synchronized(lock) { advertising = false }
@@ -343,7 +355,7 @@ class NearbyEngine(
 
     val options = DiscoveryOptions.Builder().setStrategy(strategy).build()
     try {
-      client.startDiscovery(SERVICE_ID, discoveryCallback, options)
+      client.startDiscovery(serviceId, discoveryCallback, options)
         .addOnFailureListener { error ->
           if (!running || synchronized(lock) { session != generation }) return@addOnFailureListener
           synchronized(lock) { discovering = false }
@@ -381,6 +393,10 @@ class NearbyEngine(
     try {
       client.requestConnection(localEndpointName, endpointId, connectionLifecycleCallback)
         .addOnFailureListener { error ->
+          // Both phones dialled at once and the other side's connection won. Its handshake is
+          // still running, so keep the endpoint pending instead of dialling again mid-setup.
+          if ((error as? ApiException)?.statusCode ==
+              ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) return@addOnFailureListener
           synchronized(lock) { pending.remove(endpointId) }
           onError("requestConnection failed: ${error.message}")
           scheduleConnectionRetry(endpointId)
@@ -398,7 +414,7 @@ class NearbyEngine(
           !retryScheduled.add(endpointId)) return
       val attempt = connectionRetries[endpointId] ?: 0
       connectionRetries[endpointId] = (attempt + 1).coerceAtMost(5)
-      generation to (1000L shl attempt)
+      generation to retryDelayMs(endpointId, attempt)
     }
     scope.launch {
       delay(retry.second)
@@ -409,6 +425,21 @@ class NearbyEngine(
       requestConnectionIfNeeded(endpointId)
     }
   }
+
+  // Both phones see the same disconnect at the same moment. With equal fixed backoff they
+  // would redial each other in lockstep and collide on every attempt, so the phone with the
+  // higher device id waits an extra head start and every delay gets random jitter.
+  private fun retryDelayMs(endpointId: String, attempt: Int): Long {
+    val base = RETRY_BASE_MS shl attempt
+    val remoteId = parseEndpointName(endpointNames[endpointId]).first
+    val preferred = remoteId == "unknown" || localDeviceId <= remoteId
+    val headStart = if (preferred) 0L else RETRY_HEAD_START_MS
+    return base + headStart + Random.nextLong(base / 2 + 1)
+  }
+
+  // A 30 KB payload can take well over 5 s on a Bluetooth LE only link.
+  private fun transferTimeoutMs(size: Int): Long =
+    TRANSFER_BASE_TIMEOUT_MS + size.toLong() * 1000L / TRANSFER_MIN_BYTES_PER_SEC
 
   private fun sendLocalFixTo(endpointId: String) {
     val fix = localFix ?: return
@@ -556,6 +587,10 @@ class NearbyEngine(
 
     private const val TAG = "SosNearby"
     private const val RESTART_DELAY_MS = 2000L
+    private const val RETRY_BASE_MS = 1000L
+    private const val RETRY_HEAD_START_MS = 3000L
+    private const val TRANSFER_BASE_TIMEOUT_MS = 5000L
+    private const val TRANSFER_MIN_BYTES_PER_SEC = 2000L
 
     fun isAvailable(context: Context): Boolean = runCatching {
       GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS

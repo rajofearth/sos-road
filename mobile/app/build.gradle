@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application' version '9.5.2'
+}
+
+android {
+    namespace = 'com.sosroad.app'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'com.sosroad.app'
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 4
+        versionName = '1.1.0'
+        ndk { abiFilters.addAll((findProperty('sosAbis') ?: 'arm64-v8a').split(',').toList()) }
+    }
+    // Keep the existing development signing identity on an in-place Expo upgrade.
+    signingConfigs {
+        debug {
+            def previous = rootProject.file('../android/app/debug.keystore')
+            if (previous.isFile()) storeFile = previous
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.debug
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'rules.pro'
+        }
+    }
+    packaging { jniLibs { useLegacyPackaging = true } }
+    androidResources { noCompress.add('pmtiles') }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main {
+            kotlin.srcDir('../../modules/sos-nearby/android/src/main/java')
+            kotlin.exclude('**/SosNearbyModule.kt', '**/SosNearbyService.kt')
+        }
+    }
+}
+def preparePlaces = tasks.register('preparePlaces', Sync) {
+    from('../../src/assets/csn-directory.json')
+    into(layout.buildDirectory.dir('generated/places'))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/places'))
+tasks.named('preBuild').configure { dependsOn(preparePlaces) }
+
+dependencies {
+    implementation 'androidx.core:core:1.17.0'
+    implementation 'com.google.android.gms:play-services-nearby:18.7.0'
+    implementation 'com.google.android.gms:play-services-location:21.0.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'org.maplibre.gl:android-sdk-opengl:13.6.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}

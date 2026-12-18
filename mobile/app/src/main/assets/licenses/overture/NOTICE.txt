@@ -1,0 +1,23 @@
+Overture Maps places in places-extra.json
+
+Overture Maps Foundation, overturemaps.org
+Release 2026-12-16.0, places theme, filtered to 18 km around Chhatrapati Sambhajinagar.
+
+Overture places data is licensed under CDLA-Permissive-2.0 (CDLA-Permissive-2.0.txt).
+Records come from these sources, each under its own license:
+
+- Data from Meta. Available under CDLA Permissive 2.0.
+- Data from Microsoft. Available under CDLA Permissive 2.0.
+- Data from DAC. Available under CDLA Permissive 2.0.
+- Data from PinMeTo. Available under CDLA Permissive 2.0.
+- Data from Uberall. Available under CDLA Permissive 2.0.
+- Data from Foursquare. Copyright 2024 Foursquare Labs, Inc. All rights reserved.
+  Available under Apache 2.0 (Apache-2.0.txt). See FOURSQUARE-NOTICE.txt.
+- Data from AllThePlaces. Available under CC0 1.0 (CC0-1.0.txt).
+
+Source: https://docs.overturemaps.org/attribution/
+
+Changes made by SOS Road: kept open places with Overture confidence of 0.6 or more,
+mapped Overture taxonomy categories to app service kinds, corrected or dropped rows whose
+name contradicts the category, normalised phone numbers, and removed duplicates within the
+data and against the OpenStreetMap city directory. No places were added or invented.
