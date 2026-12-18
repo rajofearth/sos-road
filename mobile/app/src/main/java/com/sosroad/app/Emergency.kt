@@ -48,10 +48,19 @@ internal class Emergency(private val host: MainActivity) {
     private var practiceReport: MeshPractice.Report? = null
     private var smsFirstMs: Long? = null
 
+    // Evidence to nearby phones: key = endpoint + "|" + item name. Sent once per phone.
+    private val delivered = HashSet<String>()
+    private val tries = HashMap<String, Int>()
+    private val thumbs = HashMap<String, String>()   // photo name -> base64 thumbnail
+    private val hashes = HashMap<String, String>()
+    private var pumping = false
+    private var firstEvidenceMs: Long? = null
+
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
             maybeSendTexts()
+            pumpEvidence()
             render()
             ui.postDelayed(this, 1000)
         }
@@ -69,6 +78,7 @@ internal class Emergency(private val host: MainActivity) {
         startedWall = System.currentTimeMillis()
         sentWithFix = false; followUpSent = false
         meshReached = null; meshMs = null; incident = null; practiceReport = null; smsFirstMs = null
+        delivered.clear(); tries.clear(); thumbs.clear(); hashes.clear(); firstEvidenceMs = null
         record = if (practice) practiceRecord else data.record
         targets = data.recipients.map { Target(it, if (practice) Sms.PRACTICE else Sms.WAITING) }
         host.window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -93,7 +103,7 @@ internal class Emergency(private val host: MainActivity) {
         if (record) {
             val meta = JSONObject().put("practice", practice).put("name", data.name)
             host.fix?.let { meta.put("lat", it.latitude).put("lng", it.longitude).put("accuracyM", it.accuracy) }
-            host.evidence.start(id, meta) { incident = it; render() }
+            host.evidence.start(id, meta) { incident = it; pumpEvidence(); render() }
         }
         // 3. Texts: sent now if we have a fix, otherwise after at most 4 s waiting for one.
         maybeSendTexts()
@@ -201,6 +211,86 @@ internal class Emergency(private val host: MainActivity) {
         }
         if (smsFirstMs == null && t.state in setOf(Sms.SENT, Sms.DELIVERED)) smsFirstMs = SystemClock.elapsedRealtime() - started
         render()
+    }
+
+    // ---- evidence to nearby phones ------------------------------------------------------------
+
+    private data class Item(val name: String, val file: java.io.File?, val kind: String, val rank: Int)
+
+    /**
+     * Order matters when a phone may only be in range for seconds: one tiny thumbnail per camera
+     * first (single message, ~10 KB), then the first rear and front photo, then audio, then the
+     * rest of the burst. Each file is independent, so whatever arrived before a drop is usable.
+     */
+    private fun items(): List<Item> {
+        val inc = incident ?: return emptyList()
+        val photos = inc.photos
+        val firstRear = photos.firstOrNull { !it.name.contains("front") }
+        val firstFront = photos.firstOrNull { it.name.contains("front") }
+        val out = ArrayList<Item>()
+        listOfNotNull(firstRear, firstFront).forEach { out += Item("thumb:" + it.name, it, "thumb", 0) }
+        listOfNotNull(firstRear, firstFront).forEach { out += Item(it.name, it, "photo", 1) }
+        inc.audio?.let { out += Item(it.name, it, "audio", 2) }
+        photos.filter { it != firstRear && it != firstFront }.forEach { out += Item(it.name, it, "photo", 3) }
+        return out.sortedBy { it.rank }
+    }
+
+    private fun pumpEvidence() {
+        if (!active || testing || pumping || !host.mesh.running) return
+        val endpoints = host.mesh.endpoints()
+        val todo = items().flatMap { item -> endpoints.map { it to item } }
+            .filter { (ep, item) -> "$ep|${item.name}" !in delivered && (tries["$ep|${item.name}"] ?: 0) < 3 }
+        if (todo.isEmpty()) return
+        pumping = true
+        host.scope.launch {
+            try {
+                for ((ep, item) in todo) {
+                    if (!active) break
+                    val key = "$ep|${item.name}"
+                    tries[key] = (tries[key] ?: 0) + 1
+                    val ok = withContext(Dispatchers.IO) { sendItem(ep, item) }
+                    if (ok) {
+                        delivered += key
+                        if (firstEvidenceMs == null) firstEvidenceMs = SystemClock.elapsedRealtime() - started
+                        render()
+                    }
+                }
+            } finally { pumping = false }
+            if (active) ui.post { pumpEvidence() }   // new files may have landed meanwhile
+        }
+    }
+
+    private suspend fun sendItem(endpoint: String, item: Item): Boolean {
+        val file = item.file ?: return false
+        if (!file.isFile) return false
+        val f = host.fix
+        val header = JSONObject().put("incident", id).put("from", host.data.name).put("from_id", host.data.id)
+            .put("startedAt", startedWall).put("kind", item.kind).put("name", file.name).put("capturedAt", file.lastModified())
+        if (f != null) header.put("lat", f.latitude).put("lng", f.longitude).put("acc", f.accuracy.toInt())
+        return if (item.kind == "thumb") {
+            val b64 = thumbs.getOrPut(file.name) { thumbnail(file) }
+            header.put("thumb", b64).put("sha256", Received.sha256(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)))
+            host.mesh.sendHeader(endpoint, header)
+        } else {
+            header.put("sha256", hashes.getOrPut(file.name) { Received.sha256(file) }).put("bytes", file.length())
+            host.mesh.sendFile(endpoint, header, file)
+        }
+    }
+
+    /** ~320 px JPEG, small enough to ride in a single Nearby message (under 30 KB with JSON). */
+    private fun thumbnail(file: java.io.File): String {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.path, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 320) sample *= 2
+        val bmp = android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        var quality = 60
+        while (true) {
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+            if (out.size() < 18_000 || quality <= 25) { bmp.recycle(); return android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP) }
+            quality -= 15
+        }
     }
 
     // ---- practice ------------------------------------------------------------------------------
@@ -346,12 +436,15 @@ internal class Emergency(private val host: MainActivity) {
     private fun evidenceLine(): Pair<String, Int> {
         if (!record) return tr("Off. Turn on in Settings to keep a local record.", "बंद। सेटिंग में चालू करें।", "बंद. सेटिंगमध्ये सुरू करा.") to dim
         val i = incident ?: return tr("Starting…", "शुरू हो रहा है…", "सुरू होत आहे…") to dim
-        val photo = i.photo != null
+        val photo = i.photos.isNotEmpty()
         val audio = i.audio != null
+        val phones = delivered.map { it.substringBefore('|') }.toSet().size
+        val shared = if (phones > 0) tr(" · ${delivered.size} sent to $phones ${if (phones == 1) "phone" else "phones"} (first in ${firstEvidenceMs} ms)",
+            " · $phones फ़ोन को ${delivered.size} भेजे", " · $phones फोनला ${delivered.size} पाठवले") else ""
         return when {
-            i.capturing -> tr("Recording on this phone · photo ${if (photo) "saved" else "…"}", "रिकॉर्डिंग जारी", "रेकॉर्डिंग सुरू") to dim
-            photo || audio -> listOfNotNull(if (photo) tr("Photo", "फ़ोटो", "फोटो") else null, if (audio) tr("audio", "ऑडियो", "ऑडिओ") else null)
-                .joinToString(" + ") + tr(" saved on this phone", " इस फ़ोन में सेव", " या फोनवर सेव") to good
+            i.capturing -> tr("Recording · ${i.photos.size} photos", "रिकॉर्डिंग · ${i.photos.size} फ़ोटो", "रेकॉर्डिंग · ${i.photos.size} फोटो") + shared to dim
+            photo || audio -> listOfNotNull(if (photo) tr("${i.photos.size} photos", "${i.photos.size} फ़ोटो", "${i.photos.size} फोटो") else null, if (audio) tr("audio", "ऑडियो", "ऑडिओ") else null)
+                .joinToString(" + ") + tr(" saved", " सेव", " सेव") + shared to good
             else -> i.note.removePrefix("Integration: ") to amber
         }
     }

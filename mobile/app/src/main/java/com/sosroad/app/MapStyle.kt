@@ -28,6 +28,7 @@ internal fun mapStyle(tiles: String): String {
   "places":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}},
   "selected":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}},
   "alerts":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}},
+  "peers":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}},
   "me":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}
  },
  "layers":[
@@ -84,6 +85,11 @@ internal fun mapStyle(tiles: String): String {
    "paint":{"circle-radius":19,"circle-color":["get","c"],"circle-opacity":0.2}},
   {"id":"selected-dot","type":"symbol","source":"selected",
    "layout":{"icon-image":["concat","k-",["get","g"]],"icon-size":1.35,"icon-allow-overlap":true,"icon-ignore-placement":true}},
+  {"id":"peer-dot","type":"circle","source":"peers",
+   "paint":{"circle-radius":8,"circle-color":"#13664e","circle-stroke-color":"#ffffff","circle-stroke-width":3}},
+  {"id":"peer-label","type":"symbol","source":"peers",
+   "layout":{"text-field":["get","n"],"text-font":["Bold"],"text-size":12,"text-anchor":"top","text-offset":[0,1],"text-allow-overlap":true},
+   "paint":{"text-color":"#13664e","text-halo-color":"#ffffff","text-halo-width":2}},
   {"id":"me-accuracy","type":"circle","source":"me","filter":["==","k","acc"],
    "paint":{"circle-radius":["get","r"],"circle-color":"#1a73e8","circle-opacity":0.12,"circle-pitch-alignment":"map"}},
   {"id":"me-dot","type":"circle","source":"me","filter":["==","k","me"],

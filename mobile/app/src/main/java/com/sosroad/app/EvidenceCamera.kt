@@ -42,11 +42,12 @@ internal class PhotoShot(val bytes: ByteArray, val info: JSONObject)
  */
 internal class EvidenceCamera(private val context: Context, private val handler: Handler) {
 
-    suspend fun capture(): PhotoShot {
+    /** Opens one camera, settles exposure briefly, then takes [count] stills back to back. */
+    suspend fun capture(front: Boolean = false, count: Int = 1): List<PhotoShot> {
         val t0 = SystemClock.elapsedRealtime()
         val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: throw EvidenceError("camera service unavailable")
-        val id = pickRear(mgr) ?: throw EvidenceError("this device has no rear camera")
+        val id = pick(mgr, front) ?: throw EvidenceError(if (front) "this device has no front camera" else "this device has no rear camera")
         val chars = mgr.getCameraCharacteristics(id)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: throw EvidenceError("rear camera reports no output sizes")
@@ -56,15 +57,16 @@ internal class EvidenceCamera(private val context: Context, private val handler:
         val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val afMode = pickAf(chars)
         val displayDeg = displayDegrees()
-        val jpegOrientation = (sensor - displayDeg + 360) % 360
+        val jpegOrientation = if (front) (sensor + displayDeg) % 360 else (sensor - displayDeg + 360) % 360
 
         val res = Resources()
-        val shot = CompletableDeferred<ByteArray>()
+        val shots = kotlinx.coroutines.channels.Channel<ByteArray>(count + 1)
+        val failure = CompletableDeferred<Exception>()
         val ready = CompletableDeferred<Unit>()
         val warm = Warmup()
-        val fatal: (Exception) -> Unit = { e -> shot.completeExceptionally(e); ready.complete(Unit) }
+        val fatal: (Exception) -> Unit = { e -> failure.complete(e); ready.complete(Unit) }
         try {
-            val jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
+            val jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, count + 1)
             res.readers += jpeg
             jpeg.setOnImageAvailableListener({ r ->
                 try {
@@ -72,10 +74,10 @@ internal class EvidenceCamera(private val context: Context, private val handler:
                         val buf = img.planes[0].buffer
                         val bytes = ByteArray(buf.remaining())
                         buf.get(bytes)
-                        shot.complete(bytes)
+                        shots.trySend(bytes)
                     }
                 } catch (e: IllegalStateException) {
-                    shot.completeExceptionally(EvidenceError("photo buffer was closed before it could be read"))
+                    failure.complete(EvidenceError("photo buffer was closed before it could be read"))
                 }
             }, handler)
 
@@ -122,28 +124,30 @@ internal class EvidenceCamera(private val context: Context, private val handler:
                 set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
                 set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY)
             }
-            session.capture(still.build(), object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
-                    shot.completeExceptionally(EvidenceError("camera dropped the still (reason ${f.reason})"))
+            val out = ArrayList<PhotoShot>(count)
+            repeat(count) {
+                session.capture(still.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
+                        failure.complete(EvidenceError("camera dropped the still (reason ${f.reason})"))
+                    }
+                }, handler)
+                val bytes = kotlinx.coroutines.selects.select<ByteArray> {
+                    shots.onReceive { it }
+                    failure.onAwait { throw it }
                 }
-            }, handler)
-            val bytes = shot.await()
-
-            val info = JSONObject()
-                .put("cameraId", id)
-                .put("width", jpegSize.width)
-                .put("height", jpegSize.height)
-                .put("bytes", bytes.size)
-                .put("sensorOrientation", sensor)
-                .put("displayRotation", displayDeg)
-                .put("jpegOrientation", jpegOrientation)
-                .put("focus", afName(afMode))
-                .put("warmupFrames", warm.frames)
-                .put("settled", ready.isCompleted && preview != null && warm.frames >= 2)
-                .put("aeState", warm.ae ?: JSONObject.NULL)
-                .put("afState", warm.af ?: JSONObject.NULL)
-                .put("elapsedMs", SystemClock.elapsedRealtime() - t0)
-            return PhotoShot(bytes, info)
+                val info = JSONObject()
+                    .put("camera", if (front) "front" else "rear")
+                    .put("cameraId", id)
+                    .put("width", jpegSize.width)
+                    .put("height", jpegSize.height)
+                    .put("bytes", bytes.size)
+                    .put("jpegOrientation", jpegOrientation)
+                    .put("focus", afName(afMode))
+                    .put("settled", ready.isCompleted && preview != null && warm.frames >= 2)
+                    .put("elapsedMs", SystemClock.elapsedRealtime() - t0)
+                out += PhotoShot(bytes, info)
+            }
+            return out
         } finally {
             res.close(handler)
         }
@@ -200,10 +204,10 @@ internal class EvidenceCamera(private val context: Context, private val handler:
         }
     }
 
-    private fun pickRear(mgr: CameraManager): String? = mgr.cameraIdList.firstOrNull { id ->
+    private fun pick(mgr: CameraManager, front: Boolean): String? = mgr.cameraIdList.firstOrNull { id ->
         try {
             mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
-                CameraCharacteristics.LENS_FACING_BACK
+                if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         } catch (_: Exception) {
             false
         }
@@ -279,9 +283,9 @@ internal class EvidenceCamera(private val context: Context, private val handler:
     }
 
     companion object {
-        const val CONVERGE_MS = 1_500L
-        private const val JPEG_QUALITY: Byte = 88
-        private const val MAX_LONG_SIDE = 2560
+        const val CONVERGE_MS = 700L
+        private const val JPEG_QUALITY: Byte = 78
+        private const val MAX_LONG_SIDE = 1280  // ~100-200 KB: readable faces and plates, quick to send
         private const val WARM_AREA = 640 * 480
         const val CAMERA_PERMISSION_TEXT =
             "CAMERA permission not granted; the parent must request it before start()"

@@ -74,6 +74,9 @@ class NearbyEngine(
   private class Transfer(val endpointId: String, val result: CompletableDeferred<Boolean>)
 
   private val transfers = ConcurrentHashMap<Long, Transfer>()
+  /** Evidence files arriving, and the small JSON header sent just before each one. */
+  private val incomingFiles = ConcurrentHashMap<Long, Pair<String, Payload>>()
+  private val fileHeaders = ConcurrentHashMap<Long, JSONObject>()
   private var generation = 0L
   private val endpointNames = ConcurrentHashMap<String, String>()
 
@@ -165,7 +168,9 @@ class NearbyEngine(
   private val payloadCallback = object : PayloadCallback() {
     override fun onPayloadReceived(endpointId: String, payload: Payload) {
       try {
-        if (!running || payload.type != Payload.Type.BYTES) return
+        if (!running) return
+        if (payload.type == Payload.Type.FILE) { incomingFiles[payload.id] = endpointId to payload; return }
+        if (payload.type != Payload.Type.BYTES) return
         val bytes = payload.asBytes() ?: return
         bytesReceived.addAndGet(bytes.size.toLong())
         emitBytes()
@@ -178,6 +183,12 @@ class NearbyEngine(
     override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
       if (update.status == PayloadTransferUpdate.Status.IN_PROGRESS) return
       transfers.remove(update.payloadId)?.result?.complete(update.status == PayloadTransferUpdate.Status.SUCCESS)
+      val incoming = incomingFiles.remove(update.payloadId) ?: return
+      if (update.status != PayloadTransferUpdate.Status.SUCCESS) return
+      val meta = fileHeaders.remove(update.payloadId) ?: return
+      bytesReceived.addAndGet(update.totalBytes)
+      emitBytes()
+      emit(mapOf("type" to "evidenceFile", "endpointId" to endpointId, "meta" to meta, "payload" to incoming.second))
     }
   }
 
@@ -266,6 +277,32 @@ class NearbyEngine(
 
   fun getPeers(): List<Map<String, Any?>> =
     synchronized(lock) { peers.values.filter { it.endpointId in connected }.map { it.toMap() } }
+
+  /**
+   * Sends one evidence file: a small JSON header (BYTES) first so the receiver knows what it is
+   * and its SHA-256, then the file itself (FILE payload, which Nearby moves over the fastest link
+   * it has, upgrading to Wi-Fi when it can). Returns true once the whole file has arrived.
+   */
+  suspend fun sendFile(endpointId: String, header: JSONObject, file: java.io.File): Boolean {
+    if (!synchronized(lock) { endpointId in connected }) return false
+    val payload = try { Payload.fromFile(file) } catch (e: Exception) { onError("file: ${e.message}"); return false }
+    header.put("__ev", 1).put("pid", payload.id)
+    if (!sendBytes(endpointId, header.toString().toByteArray(Charsets.UTF_8))) { payload.close(); return false }
+    val result = CompletableDeferred<Boolean>()
+    transfers[payload.id] = Transfer(endpointId, result)
+    return try {
+      client.sendPayload(endpointId, payload).addOnFailureListener { result.complete(false) }
+      val ok = withTimeoutOrNull(transferTimeoutMs(file.length().toInt())) { result.await() } == true
+      if (!ok) runCatching { client.cancelPayload(payload.id) }
+      if (ok) { bytesSent.addAndGet(file.length()); emitBytes() }
+      ok
+    } finally {
+      transfers.remove(payload.id)
+    }
+  }
+
+  /** Endpoints with an open connection right now. */
+  fun connectedEndpoints(): List<String> = synchronized(lock) { connected.toList() }
 
   suspend fun send(endpointId: String, json: String): Boolean =
     sendBytes(endpointId, json.toByteArray(Charsets.UTF_8))
@@ -458,6 +495,12 @@ class NearbyEngine(
     val json = try {
       JSONObject(text)
     } catch (throwable: Throwable) {
+      return
+    }
+
+    if (json.has("__ev")) {
+      if (json.has("pid")) fileHeaders[json.getLong("pid")] = json
+      emit(mapOf("type" to "evidenceHeader", "endpointId" to endpointId, "meta" to json))
       return
     }
 

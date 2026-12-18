@@ -206,6 +206,7 @@ internal class NearbyMap(private val host: MainActivity) {
             pushPlaces()
             pushMe()
             pushAlerts()
+            pushPeers()
             selected?.let { pushSelected(it) }
         }
     }
@@ -269,6 +270,7 @@ internal class NearbyMap(private val host: MainActivity) {
         if (destroyed) return
         pushMe()
         pushAlerts()
+        pushPeers()
         if (!centered && host.fix != null) recenter(false)
         if (selected == null) refreshList() else renderDetail()
     }
@@ -355,6 +357,15 @@ internal class NearbyMap(private val host: MainActivity) {
               {"type":"Feature","geometry":{"type":"Point","coordinates":[${f.longitude},${f.latitude}]},"properties":{"k":"me"}}]}"""
         }
         s.getSourceAs<GeoJsonSource>("me")?.setGeoJson(data)
+    }
+
+    /** SOS Road phones nearby that chose to share where they are. */
+    private fun pushPeers() {
+        val s = style ?: return
+        val features = host.mesh.peers.filter { it.lat != null && it.lng != null }.joinToString(",") {
+            """{"type":"Feature","geometry":{"type":"Point","coordinates":[${it.lng},${it.lat}]},"properties":{"n":${JSONObject.quote(it.name)}}}"""
+        }
+        s.getSourceAs<GeoJsonSource>("peers")?.setGeoJson("""{"type":"FeatureCollection","features":[$features]}""")
     }
 
     private fun pushAlerts() {

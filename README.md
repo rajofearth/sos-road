@@ -1,6 +1,6 @@
 # SOS Road
 
-An Android safety app for Chhatrapati Sambhajinagar. Hold SOS for 3 seconds and it alerts nearby SOS Road phones over Bluetooth and Wi-Fi (no mobile signal needed), texts your SOS contacts your location, and can keep a photo and 10 s of audio on the phone. Nearby shows 3,872 places on a map that works fully offline.
+An Android safety app for Chhatrapati Sambhajinagar. Hold SOS for 3 seconds and it alerts nearby SOS Road phones over Bluetooth and Wi-Fi (no mobile signal needed), texts your SOS contacts your location, and takes 5 photos (back and front) plus 10 s of audio. That evidence goes to every connected phone, small preview first, and receivers keep it with a SHA-256 manifest so investigators can check it wasn't altered. Nearby shows 3,872 places on a map that works fully offline.
 
 Install: build from `mobile/` (see `AGENTS.md`) or use `SOS-Road.apk` if you have one locally.
 
@@ -15,6 +15,8 @@ Install: build from `mobile/` (see `AGENTS.md`) or use `SOS-Road.apk` if you hav
 | SOS packet over the radio | — | 123 bytes |
 | Simulated relay, 35 ms per hop | — | 43 ms direct, 82 ms via one relay |
 | Real phones, OPPO CPH2421 ↔ Xiaomi 220733SI | — | round trip 180–317 ms (5 pings); SOS acknowledged in 55–57 ms |
+
+| Evidence to a nearby phone (5 photos + 10 s audio) | — | 8 files, all SHA-256 verified on arrival; first file 4.0 s after SOS |
 
 Not measured yet: background delivery, relay across three physical phones, battery use.
 

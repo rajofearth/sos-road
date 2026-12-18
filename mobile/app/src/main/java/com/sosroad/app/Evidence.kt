@@ -51,7 +51,11 @@ data class Incident(
     val metadata: JSONObject,
     val capturing: Boolean,
     val note: String,
-)
+    val dir: File? = null,
+) {
+    /** Every saved photo, rear burst first then front. */
+    val photos: List<File> get() = dir?.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }?.sortedBy { it.name }.orEmpty()
+}
 
 /**
  * Local photo and audio evidence for SOS. Nothing here sends data anywhere.
@@ -189,29 +193,43 @@ class Evidence(private val context: Context) {
     // ---- photo -------------------------------------------------------------------------------
 
     private suspend fun runPhoto(s: Session) {
-        val shot = try {
-            withTimeout(PHOTO_TIMEOUT_MS) { EvidenceCamera(context, cameraHandler()).capture() }
-        } catch (e: TimeoutCancellationException) {
-            return photoFailed(s, "camera gave no photo within ${PHOTO_TIMEOUT_MS / 1000}s")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return photoFailed(s, describe(e))
-        }
-
-        // The JPEG exists in memory now; keep it even if stop() lands during the write.
-        s.photo.status = SAVING
-        s.photo.info = shot.info
-        update(s)
-        val error = withContext(NonCancellable + Dispatchers.IO) {
-            try {
-                synchronized(diskLock) { writeAtomic(File(s.dir, PHOTO), shot.bytes) }
-                null
-            } catch (e: IOException) {
-                "photo could not be saved (${e.message ?: "disk error"})"
+        // Rear burst first (the scene), then front (the person holding the phone). Each camera is
+        // tried on its own and its photos hit the disk at once, so they can be sent to nearby
+        // phones while the other camera is still working.
+        val infos = ArrayList<JSONObject>()
+        val errors = ArrayList<String>()
+        for ((front, count) in listOf(false to REAR_SHOTS, true to FRONT_SHOTS)) {
+            val shots = try {
+                withTimeout(PHOTO_TIMEOUT_MS) { EvidenceCamera(context, cameraHandler()).capture(front, count) }
+            } catch (e: TimeoutCancellationException) {
+                errors += (if (front) "front" else "rear") + " camera gave no photo within ${PHOTO_TIMEOUT_MS / 1000}s"; continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errors += describe(e); continue
             }
+            val error = withContext(NonCancellable + Dispatchers.IO) {
+                try {
+                    synchronized(diskLock) {
+                        shots.forEach { shot ->
+                            val n = infos.size + 1
+                            val name = if (n == 1) PHOTO else "photo-$n-${shot.info.optString("camera")}.jpg"
+                            writeAtomic(File(s.dir, name), shot.bytes)
+                            infos += shot.info.put("file", name)
+                        }
+                    }
+                    null
+                } catch (e: IOException) {
+                    "photo could not be saved (${e.message ?: "disk error"})"
+                }
+            }
+            if (error != null) errors += error
+            s.photo.info = JSONObject().put("count", infos.size).put("shots", org.json.JSONArray(infos))
+            update(s)
         }
-        if (error == null) s.photo.end(SAVED) else s.photo.end(FAILED, error)
+        if (infos.isEmpty()) return photoFailed(s, errors.joinToString("; ").ifEmpty { "no photo" })
+        if (errors.isNotEmpty()) s.photo.info.put("errors", errors.joinToString("; "))
+        if (s.photo.status == CAPTURING) s.photo.end(SAVED)
         update(s)
     }
 
@@ -331,6 +349,7 @@ class Evidence(private val context: Context) {
         capturing = !s.ended,
         note = noteFor(s.ended, s.photo.status, s.photo.error, s.audio.status, s.audio.error,
             s.audio.info.optLong("durationMs", 0L)),
+        dir = s.dir,
     )
 
     private fun evidenceJson(s: Session) = JSONObject()
@@ -408,6 +427,7 @@ class Evidence(private val context: Context) {
             createdAt = json.optLong("createdAt", dir.lastModified()),
             photo = existing(dir, PHOTO),
             audio = existing(dir, AUDIO),
+            dir = dir,
             metadata = input.put("evidence", evidence),
             capturing = evidence.optString("state") == "capturing",
             note = json.optString("note", ""),
@@ -497,6 +517,8 @@ class Evidence(private val context: Context) {
     companion object {
         const val AUDIO_MS = 10_000L
         const val PHOTO_TIMEOUT_MS = 5_000L
+        const val REAR_SHOTS = 3
+        const val FRONT_SHOTS = 2
 
         private const val TAG = "Evidence"
         private const val VERSION = 1
@@ -505,8 +527,8 @@ class Evidence(private val context: Context) {
         private const val PHOTO = "photo.jpg"
         private const val AUDIO = "audio.aac"
         private const val PART = ".part"
-        private const val SAMPLE_RATE = 44_100
-        private const val BIT_RATE = 64_000
+        private const val SAMPLE_RATE = 22_050
+        private const val BIT_RATE = 32_000  // speech stays clear; 10 s is ~40 KB to send
         private const val AUDIO_GRACE_MS = 1_500L
         private const val MIN_AUDIO_BYTES = 1_024L
         private const val MIN_FREE_BYTES = 8L * 1024 * 1024

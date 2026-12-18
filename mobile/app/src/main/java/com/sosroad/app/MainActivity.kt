@@ -21,7 +21,9 @@ internal class MainActivity : Activity() {
     var ready = false
         private set
     val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    val mesh by lazy { Mesh(this, ::onMeshChange, ::onMeshAlert) }
+    val mesh by lazy { Mesh(this, ::onMeshChange, ::onMeshAlert).also { it.onEvidence = ::onEvidence } }
+    val received by lazy { Received(applicationContext) }
+    private val evidenceToasted = HashSet<String>()
     val evidence by lazy { Evidence(applicationContext) }
     val sos by lazy { Emergency(this) }
     val directory by lazy { Directory(applicationContext) }
@@ -42,6 +44,8 @@ internal class MainActivity : Activity() {
     var onRefresh: (() -> Unit)? = null
     var onLeave: (() -> Unit)? = null
     var onResult: ((Int, Intent?) -> Unit)? = null
+    /** Where to go after a contact is saved; the setup screen points this back at itself. */
+    var afterContactSave: (() -> Unit)? = null
     /** The open incoming-alert sheet, replaced when the same phone sends an update. */
     var alertSheet: android.app.Dialog? = null
     var startMillis = 0L
@@ -93,6 +97,7 @@ internal class MainActivity : Activity() {
                     openTab(0)
                 }
                 update()
+                if (!data.onboarded) setupPage()
                 if (visible) startSensors()
             }
         }
@@ -231,6 +236,23 @@ internal class MainActivity : Activity() {
         lastFix = newFix
         mesh.location(fix, data.share)
         update()
+    }
+    /** Another phone's SOS evidence. Saved on a worker thread; one notice per incident. */
+    private fun onEvidence(event: Map<String, Any?>) {
+        val meta = event["meta"] as? org.json.JSONObject ?: return
+        val done: (String?) -> Unit = { from ->
+            if (from != null) runOnUiThread {
+                val key = meta.optString("from_id") + meta.optString("incident")
+                if (evidenceToasted.add(key) && !isDestroyed)
+                    toast(tr("Evidence received from $from. Saved in Settings → Saved incidents.",
+                        "$from से सबूत मिला। सेटिंग → सेव घटनाएँ में।", "$from कडून पुरावा मिळाला. सेटिंग → सेव्ह घटना मध्ये."))
+                update()
+            }
+        }
+        when (event["type"]) {
+            "evidenceHeader" -> received.header(meta, done)
+            "evidenceFile" -> (event["payload"] as? com.google.android.gms.nearby.connection.Payload)?.let { received.file(meta, it, done) }
+        }
     }
     private fun onMeshChange() { if (ready && !isDestroyed) update() }
     private fun onMeshAlert(alert: MeshAlert) {

@@ -75,6 +75,9 @@ class RoadData(private val app: Context) {
     var nearby: Boolean
         get() = prefs.getBoolean("nearby",false)
         set(value) { prefs.edit().putBoolean("nearby",value).apply() }
+    var onboarded: Boolean
+        get() = prefs.getBoolean("onboarded", false) || people.isNotEmpty()
+        set(value) { prefs.edit().putBoolean("onboarded",value).apply() }
     var share: Boolean
         get() = prefs.getBoolean("share",false)
         set(value) { prefs.edit().putBoolean("share",value).apply() }

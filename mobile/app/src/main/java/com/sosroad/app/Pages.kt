@@ -188,7 +188,7 @@ private fun MainActivity.saveContact(existing: Person?, name: String, phone: Str
     if (dup != null) { toast(tr("${dup.name} already has this number", "${dup.name} का यही नंबर है", "${dup.name} चा हाच नंबर आहे")); return false }
     val person = Person(existing?.id ?: UUID.randomUUID().toString(), name.trim().ifBlank { number }, number, existing?.active ?: true)
     data.savePeople(if (existing == null) data.people + person else data.people.map { if (it.id == existing.id) person else it })
-    openTab(2)
+    (afterContactSave ?: { openTab(2) })()
     return true
 }
 
@@ -266,7 +266,7 @@ internal fun MainActivity.settingsPage(): View = page(tr("Settings", "सेट�
             }))
         rule(56)
         put(item(R.string.ic_camera_alt, tr("Record photo and audio", "फ़ोटो और ऑडियो रिकॉर्ड करें", "फोटो व ऑडिओ रेकॉर्ड करा"),
-            tr("1 photo + 10 s audio, kept only on this phone", "1 फ़ोटो + 10 सेकंड ऑडियो, सिर्फ़ इस फ़ोन में", "1 फोटो + 10 सेकंद ऑडिओ, फक्त या फोनवर"),
+            tr("5 photos (back + front) and 10 s audio, sent to nearby phones as evidence", "5 फ़ोटो (पीछे + आगे) और 10 सेकंड ऑडियो, आसपास के फ़ोन को सबूत", "5 फोटो (मागे + पुढे) व 10 सेकंद ऑडिओ, जवळच्या फोनला पुरावा"),
             end = switch(data.record && granted(Manifest.permission.CAMERA) && granted(Manifest.permission.RECORD_AUDIO)) { on ->
                 if (!on) { data.record = false; openTab(3) }
                 else ask(listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
@@ -376,13 +376,64 @@ private fun MainActivity.editEmergency() = panel(tr("Emergency number", "आप�
 
 // ---- Evidence ----------------------------------------------------------------------------------
 
+/** A row of small previews, decoded at thumbnail size so a long list stays light. */
+private fun MainActivity.photoStrip(files: List<File>): View = HorizontalScrollView(this).apply {
+    isHorizontalScrollBarEnabled = false
+    val row = row()
+    files.forEach { f ->
+        val img = ImageView(this@photoStrip).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            background = round(mist, 12)
+            contentDescription = f.name
+            setOnClickListener { shareFiles(listOf(f)) }
+        }
+        row.put(img, dp(84), dp(84), right = 8)
+        thread {
+            val o = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(f.path, o) }.getOrNull()
+            if (bmp != null) runOnUiThread { img.setImageBitmap(bmp) }
+        }
+    }
+    addView(row)
+    setPadding(dp(16), 0, dp(16), dp(12))
+}
+
 private fun MainActivity.evidencePage() {
     val holder = FrameLayout(this)
-    val render: (List<Incident>) -> Unit = { incidents ->
+    val render: (List<Incident>, List<Received.Folder>) -> Unit = { incidents, others ->
         holder.removeAllViews()
         holder.layer(page(tr("Saved incidents", "सेव घटनाएँ", "सेव्ह घटना"), goBack = { openTab(3) }) {
-            put(label(tr("Stored only on this phone, never uploaded. Share them yourself if needed.",
-                "सिर्फ़ इस फ़ोन में, कभी अपलोड नहीं।", "फक्त या फोनवर, कधीही अपलोड नाही."), 15, dim), bottom = 10)
+            put(label(tr("Stored only on this phone, never uploaded. Each file has a SHA-256 fingerprint in its manifest so investigators can check it wasn't changed.",
+                "सिर्फ़ इस फ़ोन में। हर फ़ाइल का SHA-256 फिंगरप्रिंट रखा है।", "फक्त या फोनवर. प्रत्येक फाइलचा SHA-256 ठसा ठेवला आहे."), 15, dim), bottom = 10)
+            if (others.isNotEmpty()) {
+                put(section(tr("Received from nearby phones", "आसपास के फ़ोन से मिले", "जवळच्या फोनकडून मिळालेले")))
+                others.forEach { r ->
+                    val m = r.manifest
+                    val files = m.optJSONArray("files")
+                    var verified = 0; var total = 0
+                    if (files != null) for (i in 0 until files.length()) { total++; if (files.getJSONObject(i).optBoolean("verified")) verified++ }
+                    val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(m.optLong("startedAt", m.optLong("receivedAt"))))
+                    put(group().apply {
+                        put(item(R.string.ic_emergency, "SOS · " + m.optString("from") + " · " + date,
+                            tr("$total files · $verified verified", "$total फ़ाइलें · $verified सत्यापित", "$total फाइल · $verified पडताळल्या") +
+                                (if (m.has("lat")) " · %.5f, %.5f".format(m.optDouble("lat"), m.optDouble("lng")) else ""), tint = alert))
+                        if (r.photos.isNotEmpty()) put(photoStrip(r.photos))
+                        put(row().apply {
+                            pad(12, 0, 12, 12)
+                            if (m.has("lat")) put(button(tr("Map", "नक्शा", "नकाशा"), R.string.ic_map, mist, ink) { mapAt(m.optDouble("lat"), m.optDouble("lng"), m.optString("from")) }, 0, dp(46), 1f, right = 8)
+                            put(button(tr("Export", "निर्यात", "निर्यात"), R.string.ic_share, mist, ink) { shareFiles(r.files + File(r.dir, Received.MANIFEST)) }, 0, dp(46), 1f, right = 8)
+                            put(button(tr("Delete", "हटाएँ", "हटवा"), R.string.ic_delete, rose, alert) {
+                                confirm(tr("Delete this evidence?", "यह सबूत हटाएँ?", "हा पुरावा हटवायचा?"), tr("Someone may need it for an investigation.",
+                                    "जाँच के लिए इसकी ज़रूरत हो सकती है।", "तपासासाठी याची गरज असू शकते."), tr("Delete", "हटाएँ", "हटवा"), true) {
+                                    thread { received.delete(r); runOnUiThread { evidencePage() } }
+                                }
+                            }, 0, dp(46), 1f)
+                        })
+                    }, bottom = 10)
+                }
+                put(section(tr("From this phone", "इस फ़ोन से", "या फोनवरून")))
+            }
             if (incidents.isEmpty()) put(label(tr("Nothing saved yet.", "अभी कुछ सेव नहीं।", "अजून काही सेव्ह नाही."), 16, ink).apply { pad(5, 12) })
             incidents.forEach { inc ->
                 val practice = inc.metadata.optBoolean("practice")
@@ -390,14 +441,17 @@ private fun MainActivity.evidencePage() {
                 put(group().apply {
                     put(item(if (practice) R.string.ic_play_arrow else R.string.ic_emergency,
                         (if (practice) tr("Practice · ", "अभ्यास · ", "सराव · ") else "SOS · ") + date,
-                        listOfNotNull(inc.photo?.let { tr("photo", "फ़ोटो", "फोटो") }, inc.audio?.let { tr("audio", "ऑडियो", "ऑडिओ") })
-                            .joinToString(" + ").ifEmpty { inc.note }, tint = if (practice) ink else alert))
+                        listOfNotNull(inc.photos.takeIf { it.isNotEmpty() }?.let { tr("${it.size} photos", "${it.size} फ़ोटो", "${it.size} फोटो") },
+                            inc.audio?.let { tr("audio", "ऑडियो", "ऑडिओ") }).joinToString(" + ").ifEmpty { inc.note }, tint = if (practice) ink else alert))
+                    if (inc.photos.isNotEmpty()) put(photoStrip(inc.photos))
                     put(row().apply {
                         pad(12, 0, 12, 12)
-                        val files = listOfNotNull(inc.photo, inc.audio)
-                        if (files.isNotEmpty()) put(button(tr("Share", "शेयर", "शेअर"), R.string.ic_share, mist, ink) { shareFiles(files) }, 0, dp(46), 1f, right = 8)
+                        val files = inc.photos + listOfNotNull(inc.audio)
+                        if (files.isNotEmpty()) put(button(tr("Export", "निर्यात", "निर्यात"), R.string.ic_share, mist, ink) {
+                            shareFiles(files + listOfNotNull(inc.dir?.let { File(it, "meta.json") }?.takeIf { it.isFile }))
+                        }, 0, dp(46), 1f, right = 8)
                         put(button(tr("Delete", "हटाएँ", "हटवा"), R.string.ic_delete, rose, alert) {
-                            confirm(tr("Delete this incident?", "यह घटना हटाएँ?", "ही घटना हटवायची?"), tr("Its photo and audio are removed from this phone.",
+                            confirm(tr("Delete this incident?", "यह घटना हटाएँ?", "ही घटना हटवायची?"), tr("Its photos and audio are removed from this phone.",
                                 "फ़ोटो और ऑडियो हट जाएँगे।", "फोटो व ऑडिओ काढले जातील."), tr("Delete", "हटाएँ", "हटवा"), true) {
                                 thread { evidence.delete(inc.id); runOnUiThread { evidencePage() } }
                             }
@@ -407,16 +461,87 @@ private fun MainActivity.evidencePage() {
             }
         })
     }
-    render(emptyList())
+    render(emptyList(), emptyList())
     push(holder) { openTab(3) }
-    thread { val list = evidence.list(); runOnUiThread { if (!isDestroyed) render(list) } }
+    thread { val list = evidence.list(); val others = received.list(); runOnUiThread { if (!isDestroyed) render(list, others) } }
 }
 
 private fun MainActivity.shareFiles(files: List<File>) {
-    val uris = ArrayList(files.map { FileProvider.getUriForFile(this, "$packageName.incidents", it) })
-    val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    launch(Intent.createChooser(send, tr("Share evidence", "सबूत शेयर करें", "पुरावा शेअर करा")))
+    // Evidence lives in no-backup storage; the share provider only exposes cache/shared, so copy.
+    thread {
+        val out = File(cacheDir, "shared").apply { deleteRecursively(); mkdirs() }
+        val uris = ArrayList(files.filter { it.isFile }.map { f ->
+            val copy = File(out, f.parentFile?.name.orEmpty().take(40) + "-" + f.name)
+            f.copyTo(copy, overwrite = true)
+            FileProvider.getUriForFile(this, "$packageName.incidents", copy)
+        })
+        runOnUiThread {
+            if (uris.isEmpty()) return@runOnUiThread
+            val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            launch(Intent.createChooser(send, tr("Export evidence", "सबूत निर्यात करें", "पुरावा निर्यात करा")))
+        }
+    }
+}
+
+// ---- First run ---------------------------------------------------------------------------------
+
+/** One screen, three steps. Everything here can be changed later in Settings. */
+internal fun MainActivity.setupPage() {
+    afterContactSave = { setupPage() }
+    val ready = data.nearby && hasLocation()
+    push(page(tr("Set up SOS Road", "SOS Road सेट करें", "SOS Road सेट करा")) {
+        put(label(tr("Takes 30 seconds. When you hold SOS, this phone alerts nearby phones, texts your contacts your location, and records photos and audio as evidence.",
+            "30 सेकंड लगेंगे। SOS दबाने पर आसपास के फ़ोन को सूचना, संपर्कों को जगह का SMS, और फ़ोटो-ऑडियो सबूत।",
+            "30 सेकंद लागतील. SOS दाबल्यावर जवळच्या फोनला सूचना, संपर्कांना ठिकाणाचा SMS आणि फोटो-ऑडिओ पुरावा."), 15, dim), bottom = 8)
+
+        put(section(tr("1 · Your name", "1 · आपका नाम", "1 · तुमचे नाव")))
+        val name = field(tr("Name shown in your SOS", "SOS में दिखने वाला नाम", "SOS मध्ये दिसणारे नाव"),
+            if (data.name.startsWith("Driver ")) "" else data.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        put(name)
+        val saveName = { name.text.toString().trim().takeIf { it.isNotEmpty() }?.let { data.name = it } }
+
+        put(section(tr("2 · Who gets your SOS text", "2 · SOS SMS किसे जाए", "2 · SOS SMS कोणाला जावा")))
+        if (data.people.isNotEmpty()) put(label(data.people.joinToString(", ") { it.name }, 16, good, 550).apply { pad(5, 0, 5, 8) })
+        put(row().apply {
+            put(button(tr("From phone", "फ़ोन से", "फोनमधून"), R.string.ic_contacts, WHITE, ink) { saveName(); pickContact() }, 0, dp(52), 1f, right = 8)
+            put(button(tr("Type number", "नंबर लिखें", "नंबर टाका"), R.string.ic_add, WHITE, ink) { saveName(); editContact(null) }, 0, dp(52), 1f)
+        })
+
+        put(section(tr("3 · Allow what SOS needs", "3 · SOS के लिए अनुमति", "3 · SOS साठी परवानगी")))
+        put(label(tr("Location, nearby phones (Bluetooth/Wi-Fi), camera and microphone, and sending texts.",
+            "जगह, आसपास के फ़ोन, कैमरा-माइक, और SMS।", "ठिकाण, जवळचे फोन, कॅमेरा-माइक आणि SMS."), 14, dim).apply { pad(5, 0, 5, 8) })
+        put(button(if (ready) tr("Allowed", "अनुमति मिली", "परवानगी मिळाली") else tr("Allow", "अनुमति दें", "परवानगी द्या"),
+            if (ready) R.string.ic_check else R.string.ic_shield, if (ready) mint else ocean, if (ready) good else WHITE) {
+            saveName()
+            val radio = radioPermissions()
+            ask(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) + radio) {
+                data.nearby = radio.all { granted(it) }
+                syncRadio()
+                ask(listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
+                    data.record = granted(Manifest.permission.CAMERA) || granted(Manifest.permission.RECORD_AUDIO)
+                    val telephony = packageManager.hasSystemFeature("android.hardware.telephony")
+                    if (!telephony) { setupPage(); return@ask }
+                    ask(listOf(Manifest.permission.SEND_SMS)) {
+                        data.sms = granted(Manifest.permission.SEND_SMS) && data.recipients.isNotEmpty()
+                        setupPage()
+                    }
+                }
+            }
+        })
+
+        put(button(tr("Done", "हो गया", "झाले"), R.string.ic_arrow_forward, ink) {
+            saveName()
+            if (data.recipients.isNotEmpty() && granted(Manifest.permission.SEND_SMS)) data.sms = true
+            data.onboarded = true
+            afterContactSave = null
+            openTab(0)
+        }, top = 22)
+        put(label(tr("Skip for now", "अभी छोड़ें", "आत्ता वगळा"), 15, dim, 550).apply {
+            gravity = Gravity.CENTER; pad(0, 14)
+            tap(radius = 12) { data.onboarded = true; afterContactSave = null; openTab(0) }
+        }, top = 4)
+    }, noTabs = true) { data.onboarded = true; afterContactSave = null; openTab(0) }
 }
 
 // ---- Practice + incoming alerts ----------------------------------------------------------------

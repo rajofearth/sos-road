@@ -41,6 +41,16 @@ class Mesh(
   var received = 0L
     private set
   val stats: MeshStats get() = node?.stats ?: MeshStats()
+  /** Evidence events from the engine: "evidenceHeader" (may carry a thumbnail) and "evidenceFile". */
+  var onEvidence: ((Map<String, Any?>) -> Unit)? = null
+
+  fun endpoints(): List<String> = if (running) engine?.connectedEndpoints().orEmpty() else emptyList()
+
+  suspend fun sendFile(endpoint: String, header: JSONObject, file: java.io.File): Boolean =
+    engine?.takeIf { running }?.sendFile(endpoint, header, file) ?: false
+
+  suspend fun sendHeader(endpoint: String, header: JSONObject): Boolean =
+    engine?.takeIf { running }?.send(endpoint, header.put("__ev", 1).toString()) ?: false
 
   fun start(deviceId: String, name: String) {
     if (released || running) return
@@ -133,6 +143,10 @@ class Mesh(
         sent = (event["sent"] as? Number)?.toLong() ?: sent
         received = (event["received"] as? Number)?.toLong() ?: received
         onChange()
+        return
+      }
+      "evidenceHeader", "evidenceFile" -> {
+        onEvidence?.invoke(event)
         return
       }
       "error" -> {
