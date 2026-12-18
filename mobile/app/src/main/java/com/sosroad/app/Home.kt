@@ -227,6 +227,7 @@ internal class Home(private val host: MainActivity) {
         accuracy.text = when {
             !ready -> tr("Checking…","जाँच जारी…","तपासत आहोत…")
             !hasLocation() -> tr("Allow access to include it in SOS","SOS में जोड़ने के लिए अनुमति दें","SOS मध्ये जोडण्यासाठी परवानगी द्या")
+            acc == null && !locationOn() -> tr("Location is off in quick settings","क्विक सेटिंग में लोकेशन बंद है","क्विक सेटिंगमध्ये लोकेशन बंद आहे")
             acc == null -> tr("Looking for a GPS fix…","स्थान खोज रहे हैं…","ठिकाण शोधत आहोत…")
             else -> tr("Accurate to $acc m","सटीकता $acc मीटर","अचूकता $acc मीटर")
         }

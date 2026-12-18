@@ -42,6 +42,7 @@ internal class Emergency(private val host: MainActivity) {
     private var meshReached: Int? = null
     private var meshMs: Long? = null
     private var meshState = ""
+    private var meshHadFix = false
     private var incident: Incident? = null
     private var record = false
     private var practiceReport: MeshPractice.Report? = null
@@ -81,6 +82,7 @@ internal class Emergency(private val host: MainActivity) {
             if (!host.mesh.running) meshState = host.radioProblem() ?: "permission"
             else {
                 meshState = "sending"
+                meshHadFix = host.fix != null
                 val t0 = SystemClock.elapsedRealtime()
                 host.mesh.sendSos(host.fix, host.battery()) { n ->
                     meshReached = n; meshMs = SystemClock.elapsedRealtime() - t0; meshState = "done"; render()
@@ -153,6 +155,11 @@ internal class Emergency(private val host: MainActivity) {
     }
 
     private fun maybeSendTexts() {
+        // Nearby phones got the alert before GPS was ready: send it once more with the location.
+        if (active && !testing && !meshHadFix && host.fix != null && host.mesh.running && meshState == "done") {
+            meshHadFix = true
+            host.mesh.sendSos(host.fix, host.battery()) { n -> if (n > 0) { meshReached = maxOf(meshReached ?: 0, n); render() } }
+        }
         if (!active || testing || targets.isEmpty()) return
         val waiting = targets.filter { it.state == Sms.WAITING }
         val waited = SystemClock.elapsedRealtime() - started
@@ -330,6 +337,7 @@ internal class Emergency(private val host: MainActivity) {
         val f = host.fix
         return when {
             !host.hasLocation() -> tr("Location permission off", "जगह की अनुमति बंद", "ठिकाण परवानगी बंद") to amber
+            f == null && !host.locationOn() -> tr("Location is off. Turn it on in quick settings.", "लोकेशन बंद है। क्विक सेटिंग में चालू करें।", "लोकेशन बंद आहे. क्विक सेटिंगमध्ये सुरू करा.") to amber
             f == null -> tr("Finding GPS…", "GPS खोज रहे हैं…", "GPS शोधत आहोत…") to dim
             else -> tr("Accurate to ${f.accuracy.toInt()} m · included in alerts", "सटीकता ${f.accuracy.toInt()} मी", "अचूकता ${f.accuracy.toInt()} मी") to good
         }

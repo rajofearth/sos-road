@@ -446,7 +446,8 @@ internal fun MainActivity.showIncoming(a: MeshAlert) {
         v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400, 200, 600), -1))
     val f = fix
     val away = if (f != null && a.lat != null && a.lng != null) meters(f.latitude, f.longitude, a.lat, a.lng) else null
-    panel(when (a.kind) {
+    alertSheet?.dismiss()
+    alertSheet = panel(when (a.kind) {
         "sos" -> tr("SOS from ${a.name}", "${a.name} से SOS", "${a.name} कडून SOS")
         "call-request" -> tr("${a.name} asks for a call", "${a.name} कॉल चाहते हैं", "${a.name} कॉल मागत आहेत")
         else -> a.name

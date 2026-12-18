@@ -42,6 +42,8 @@ internal class MainActivity : Activity() {
     var onRefresh: (() -> Unit)? = null
     var onLeave: (() -> Unit)? = null
     var onResult: ((Int, Intent?) -> Unit)? = null
+    /** The open incoming-alert sheet, replaced when the same phone sends an update. */
+    var alertSheet: android.app.Dialog? = null
     var startMillis = 0L
         private set
     private val ui = Handler(Looper.getMainLooper())
@@ -236,6 +238,7 @@ internal class MainActivity : Activity() {
         if (alert.kind == "hazard" && alert.lat != null && alert.lng != null) {
             data.warn(RoadWarning(alert.lat,alert.lng,alert.hazard ?: "other",alert.note.orEmpty(),alert.receivedAt))
         }
+        incoming.removeAll { it.deviceId == alert.deviceId && it.kind == alert.kind }  // an update replaces the older alert
         incoming.addFirst(alert)
         while (incoming.size > 50) incoming.removeLast()
         update()

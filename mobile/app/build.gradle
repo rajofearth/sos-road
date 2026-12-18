@@ -11,7 +11,7 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = '1.1.0'
-        ndk { abiFilters.addAll((findProperty('sosAbis') ?: 'arm64-v8a').split(',').toList()) }
+        ndk { abiFilters.addAll((findProperty('sosAbis') ?: 'arm64-v8a,armeabi-v7a').split(',').toList()) }
     }
     // Same signing key as the original app, so it installs over it and keeps saved contacts.
     // The key is local only (gitignored). Without it the build falls back to the SDK debug key.

@@ -173,7 +173,7 @@ internal class NearbyMap(private val host: MainActivity) {
             m.addOnMapClickListener { point ->
                 val p = m.projection.toScreenLocation(point)
                 val r = dp(18).toFloat()
-                val hit = m.queryRenderedFeatures(RectF(p.x - r, p.y - r, p.x + r, p.y + r), "place-dot")
+                val hit = m.queryRenderedFeatures(RectF(p.x - r, p.y - r, p.x + r, p.y + r), "place-dot", "place-icon")
                     .minByOrNull { f ->
                         val ll = (f.geometry() as? org.maplibre.geojson.Point)
                         if (ll == null) Double.MAX_VALUE else {
@@ -202,11 +202,33 @@ internal class NearbyMap(private val host: MainActivity) {
         m.setStyle(Style.Builder().fromJson(mapStyle(tiles))) { s ->
             if (destroyed) return@setStyle
             style = s
+            Kind.entries.forEach { s.addImage("k-" + it.name, marker(it)) }
             pushPlaces()
             pushMe()
             pushAlerts()
             selected?.let { pushSelected(it) }
         }
+    }
+
+    /** Round badge in the kind's colour with its white icon, the same symbol as the filter chip. */
+    private fun marker(k: Kind): android.graphics.Bitmap {
+        val size = dp(30)
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val r = size / 2f
+        paint.color = 0x33000000
+        c.drawCircle(r, r + dp(1), r - dp(1), paint)
+        paint.color = WHITE
+        c.drawCircle(r, r, r - dp(1), paint)
+        paint.color = k.color
+        c.drawCircle(r, r, r - dp(3), paint)
+        val icon = dp(17).toFloat()
+        c.translate(r - icon / 2, r - icon / 2)
+        c.scale(icon / 24f, icon / 24f)
+        paint.color = WHITE
+        c.drawPath(host.symbol(k.icon), paint)
+        return bmp
     }
 
     // ---- lifecycle -----------------------------------------------------------------------------
@@ -347,7 +369,7 @@ internal class NearbyMap(private val host: MainActivity) {
         val s = style ?: return
         val data = if (p == null) EMPTY else
             """{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[${p.lng},${p.lat}]},
-               "properties":{"c":"${String.format("#%06X", p.group.color and 0xffffff)}"}}]}"""
+               "properties":{"g":"${p.group.name}","c":"${String.format("#%06X", p.group.color and 0xffffff)}"}}]}"""
         s.getSourceAs<GeoJsonSource>("selected")?.setGeoJson(data)
     }
 

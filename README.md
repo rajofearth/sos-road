@@ -8,14 +8,15 @@ Install: build from `mobile/` (see `AGENTS.md`) or use `SOS-Road.apk` if you hav
 
 | | Expo build | Native build |
 |---|---|---|
-| APK size | 71.5 MB | 8.2 MB |
+| APK size | 71.5 MB | 11.4 MB for 64- and 32-bit phones (8.2 MB for 64-bit only) |
 | Cold start, median of 7 | 932 ms | 845 ms (first frame drawn at ~330–410 ms) |
 | Map sheet, janky frames | 148 of 208 (71%) | 7 of 454 (1.5%) |
 | Places on the map | 323 | 3,872 (2,629 with a phone number) |
 | SOS packet over the radio | — | 123 bytes |
 | Simulated relay, 35 ms per hop | — | 43 ms direct, 82 ms via one relay |
+| Real phones, OPPO CPH2421 ↔ Xiaomi 220733SI | — | round trip 180–317 ms (5 pings); SOS acknowledged in 55–57 ms |
 
-Not measured yet: delivery between two physical phones, background delivery, battery use.
+Not measured yet: background delivery, relay across three physical phones, battery use.
 
 ## Demo without a second phone
 

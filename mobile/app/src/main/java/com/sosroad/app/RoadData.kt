@@ -37,6 +37,8 @@ fun phoneKey(number: String): String {
 
 fun Context.granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 fun Context.hasLocation() = granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+/** Permission can be granted while Location itself is switched off in quick settings. */
+fun Context.locationOn() = getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled != false
 fun Location.current() = (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) in 0L..120_000_000_000L
 fun Location.url() = "https://maps.google.com/?q=${latitude},${longitude}"
 fun Person.displayNumber() = PhoneNumberUtils.formatNumber(phone, "IN") ?: phone
@@ -53,7 +55,7 @@ class RoadData(private val app: Context) {
         }
     }
     var name: String
-        get() = prefs.getString("name", null)?.takeIf { it.isNotBlank() } ?: "Driver " + id.takeLast(4).uppercase()
+        get() = prefs.getString("name", null)?.takeIf { it.isNotBlank() } ?: "Driver " + id.filter(Char::isLetterOrDigit).takeLast(4).uppercase()
         set(value) { prefs.edit().putString("name", value.trim().replace("|", " ").take(36)).apply() }
     var emergency: String
         get() = prefs.getString("emergency","112")?.takeIf { it.matches(Regex("""\d{3,15}""")) } ?: "112"
