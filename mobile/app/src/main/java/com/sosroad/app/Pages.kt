@@ -256,10 +256,10 @@ internal fun MainActivity.settingsPage(): View = page(tr("Settings", "सेट�
         rule(56)
         put(item(R.string.ic_wifi_tethering, tr("Alert nearby phones", "आसपास के फ़ोन को सूचना", "जवळच्या फोनला सूचना"),
             tr("Bluetooth + Wi-Fi, works with no mobile signal", "ब्लूटूथ + वाई-फ़ाई, बिना नेटवर्क", "ब्लूटूथ + वाय-फाय, नेटवर्कशिवाय"),
-            end = switch(data.nearby && radioPermissions().all { granted(it) }) { on ->
+            end = switch(data.nearby && Hub.radioAllowed()) { on ->
                 if (!on) { data.nearby = false; syncRadio(); openTab(3) }
                 else ask(radioPermissions()) {
-                    data.nearby = radioPermissions().all { granted(it) }
+                    data.nearby = Hub.radioAllowed()
                     if (!data.nearby) permissionHelp()
                     syncRadio(); openTab(3)
                 }
@@ -516,7 +516,7 @@ internal fun MainActivity.setupPage() {
             saveName()
             val radio = radioPermissions()
             ask(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) + radio) {
-                data.nearby = radio.all { granted(it) }
+                data.nearby = Hub.radioAllowed()
                 syncRadio()
                 ask(listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
                     data.record = granted(Manifest.permission.CAMERA) || granted(Manifest.permission.RECORD_AUDIO)

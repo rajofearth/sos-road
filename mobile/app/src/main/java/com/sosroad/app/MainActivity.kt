@@ -21,22 +21,22 @@ internal class MainActivity : Activity() {
     var ready = false
         private set
     val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    val mesh by lazy { Mesh(this, ::onMeshChange, ::onMeshAlert).also { it.onEvidence = ::onEvidence } }
-    val received by lazy { Received(applicationContext) }
-    private val evidenceToasted = HashSet<String>()
+    val mesh get() = Hub.mesh
+    val received get() = Hub.received
     val evidence by lazy { Evidence(applicationContext) }
     val sos by lazy { Emergency(this) }
     val directory by lazy { Directory(applicationContext) }
     private val location by lazy { RoadLocation(applicationContext, ::onLocation) }
     private var lastFix: Location? = null
     val fix: Location? get() = lastFix?.takeIf { hasLocation() && it.current() }
-    val incoming = ArrayDeque<MeshAlert>()
+    val incoming get() = Hub.incoming
     private lateinit var shell: LinearLayout
     private lateinit var frame: FrameLayout
     private lateinit var nav: LinearLayout
     private lateinit var home: Home
     private var nearbyMap: NearbyMap? = null
-    private var visible = false
+    var visible = false
+        private set
     private var pendingPermission: (() -> Unit)? = null
     private var activeTab = 0
     private var subpage = false
@@ -51,7 +51,7 @@ internal class MainActivity : Activity() {
     var startMillis = 0L
         private set
     private val ui = Handler(Looper.getMainLooper())
-    private val stopRadio = Runnable { if (!visible && ready && mesh.running) mesh.stop() }
+    private val stopRadio = Runnable { if (!visible && ready && !data.nearby && mesh.running) mesh.stop() }
     private val pollFix = object : Runnable {
         override fun run() {
             if (ready && visible) {
@@ -68,6 +68,8 @@ internal class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         val entry = SystemClock.elapsedRealtime()
         super.onCreate(state)
+        Hub.init(this)
+        Hub.activity = this
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window,window.decorView).run {
             isAppearanceLightStatusBars = true
@@ -85,11 +87,12 @@ internal class MainActivity : Activity() {
             win
         }
         thread(name="RoadData") {
-            val loaded = RoadData(applicationContext).apply { read() }
+            val loaded = Hub.data ?: RoadData(applicationContext).apply { read() }
             directory.load()   // ~4k rows, off the main thread; the map and lists are instant after this
             ui.post {
                 if (isDestroyed) return@post
-                data = loaded
+                if (Hub.data == null) Hub.data = loaded
+                data = Hub.data!!
                 ready = true
                 if (language != data.locale) {
                     language = data.locale
@@ -237,32 +240,10 @@ internal class MainActivity : Activity() {
         mesh.location(fix, data.share)
         update()
     }
-    /** Another phone's SOS evidence. Saved on a worker thread; one notice per incident. */
-    private fun onEvidence(event: Map<String, Any?>) {
-        val meta = event["meta"] as? org.json.JSONObject ?: return
-        val done: (String?) -> Unit = { from ->
-            if (from != null) runOnUiThread {
-                val key = meta.optString("from_id") + meta.optString("incident")
-                if (evidenceToasted.add(key) && !isDestroyed)
-                    toast(tr("Evidence received from $from. Saved in Settings → Saved incidents.",
-                        "$from से सबूत मिला। सेटिंग → सेव घटनाएँ में।", "$from कडून पुरावा मिळाला. सेटिंग → सेव्ह घटना मध्ये."))
-                update()
-            }
-        }
-        when (event["type"]) {
-            "evidenceHeader" -> received.header(meta, done)
-            "evidenceFile" -> (event["payload"] as? com.google.android.gms.nearby.connection.Payload)?.let { received.file(meta, it, done) }
-        }
-    }
-    private fun onMeshChange() { if (ready && !isDestroyed) update() }
-    private fun onMeshAlert(alert: MeshAlert) {
-        if (alert.practice || isDestroyed) return
-        if (alert.kind == "hazard" && alert.lat != null && alert.lng != null) {
-            data.warn(RoadWarning(alert.lat,alert.lng,alert.hazard ?: "other",alert.note.orEmpty(),alert.receivedAt))
-        }
-        incoming.removeAll { it.deviceId == alert.deviceId && it.kind == alert.kind }  // an update replaces the older alert
-        incoming.addFirst(alert)
-        while (incoming.size > 50) incoming.removeLast()
+    fun onMeshChange() { if (ready && !isDestroyed) update() }
+    /** Hub has already recorded the alert; the screen only shows it. */
+    fun onMeshAlert(alert: MeshAlert) {
+        if (isDestroyed) return
         update()
         if (visible && !sos.active && alert.kind != "hazard" && !isFinishing) showIncoming(alert)
     }
@@ -275,20 +256,17 @@ internal class MainActivity : Activity() {
         ui.postDelayed(pollFix,15_000)
         if (data.nearby) ui.postDelayed({ if (ready && visible && !isDestroyed) syncRadio() },350)
     }
-    fun radioPermissions(): List<String> = buildList {
-        if (Build.VERSION.SDK_INT <= 31) add(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 31) {
-            add(Manifest.permission.BLUETOOTH_SCAN)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
-        }
-        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
-    }
+    fun radioPermissions(): List<String> = Hub.radioPermissions() +
+        (if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList())
     fun syncRadio() {
-        if (data.nearby && radioPermissions().all { granted(it) }) {
+        if (data.nearby && Hub.radioAllowed()) {
             if (!mesh.running) mesh.start(data.id,data.name)
             mesh.location(fix, data.share)
-        } else if (mesh.running) mesh.stop()
+            Hub.listen(true)
+        } else {
+            Hub.listen(false)
+            if (mesh.running) mesh.stop()
+        }
         update()
     }
     fun ask(permissions: List<String>, done: () -> Unit) {
@@ -358,6 +336,19 @@ internal class MainActivity : Activity() {
             if (activeTab == 1 && !subpage) nearbyMap?.show()
             update()
         }
+        openAlert(intent)
+    }
+    override fun onNewIntent(next: Intent) {
+        super.onNewIntent(next)
+        setIntent(next)
+        if (visible) openAlert(next)
+    }
+    /** Opened from an SOS notification: show that phone's alert. */
+    private fun openAlert(from: Intent?) {
+        val id = from?.getStringExtra("alert") ?: return
+        from.removeExtra("alert")
+        val alert = incoming.firstOrNull { it.deviceId == id && it.kind == "sos" } ?: return
+        ui.post { if (!isDestroyed && !sos.active) showIncoming(alert) }
     }
     override fun onStop() {
         visible = false
@@ -381,9 +372,10 @@ internal class MainActivity : Activity() {
         nearbyMap?.destroy()
         if (ready) {
             location.stop()
-            mesh.release()
+            if (!data.nearby && mesh.running) mesh.stop()
             sos.release()
         }
         scope.cancel()
+        if (Hub.activity === this) Hub.activity = null
     }
 }
