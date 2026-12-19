@@ -87,6 +87,12 @@ Received SOS alerts come in as a notification. Received evidence is listed under
 
 The app lives in `mobile/` and is written in Kotlin. Build commands and architecture are in [AGENTS.md](AGENTS.md). Scripts in `tools/` rebuild the bundled map and place data, icons, and measurements.
 
+## License
+
+SOS Road is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3. It comes with no warranty. See [LICENSE](LICENSE). Copyright (C) 2026 SOS Road contributors.
+
+Bundled map data, place data and Material icons stay under their own licenses listed in `mobile/app/src/main/assets/licenses/`.
+
 ## Data
 
 Map © OpenStreetMap contributors (ODbL), OpenFreeMap, OpenMapTiles. Places © OpenStreetMap contributors (ODbL) and © Overture Maps Foundation, overturemaps.org (CDLA-Permissive-2.0, with Foursquare rows under Apache-2.0 and AllThePlaces rows under CC0). Licence texts are in `mobile/app/src/main/assets/licenses/`. Listed phone numbers are not verified.
